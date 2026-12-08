@@ -14,8 +14,13 @@ from sync.services import enqueue_job
 @login_required
 def sync_status(request):
     today = timezone.localdate()
-    preferences = UserSettings.objects.filter(user=request.user).values_list("enabled_providers", flat=True).first()
-    preferences = preferences or {"tmdb": True, "omdb": True, "kinopoisk": True, "disc": True}
+    user_preferences = UserSettings.objects.filter(user=request.user).first()
+    enabled_providers = user_preferences.enabled_providers if user_preferences else {
+        "tmdb": True,
+        "omdb": True,
+        "kinopoisk": True,
+        "disc": True,
+    }
     daily_counts = {
         row["provider"]: row["total"]
         for row in ProviderCall.objects.filter(called_at__date=today)
@@ -31,11 +36,11 @@ def sync_status(request):
     for provider in providers:
         provider["usage_percent"] = min(100, round(provider["calls"] * 100 / provider["limit"])) if provider["limit"] else 0
     run_options = [
-        (SyncJob.Kind.NOW_PLAYING, "Now playing", "TMDB", bool(settings.TMDB_API_KEY and preferences.get("tmdb", True))),
-        (SyncJob.Kind.UPCOMING, "Upcoming", "TMDB", bool(settings.TMDB_API_KEY and preferences.get("tmdb", True))),
-        (SyncJob.Kind.POPULAR, "Popular", "TMDB", bool(settings.TMDB_API_KEY and preferences.get("tmdb", True))),
-        (SyncJob.Kind.REFRESH_RATINGS, "Refresh ratings", "TMDB", bool(settings.TMDB_API_KEY and preferences.get("tmdb", True))),
-        (SyncJob.Kind.REFRESH_DISCS, "Refresh discs", "Disc API", bool(settings.DISC_API_BASE_URL and preferences.get("disc", True))),
+        (SyncJob.Kind.NOW_PLAYING, "Now playing", "TMDB", bool(settings.TMDB_API_KEY and enabled_providers.get("tmdb", True))),
+        (SyncJob.Kind.UPCOMING, "Upcoming", "TMDB", bool(settings.TMDB_API_KEY and enabled_providers.get("tmdb", True))),
+        (SyncJob.Kind.POPULAR, "Popular", "TMDB", bool(settings.TMDB_API_KEY and enabled_providers.get("tmdb", True))),
+        (SyncJob.Kind.REFRESH_RATINGS, "Refresh ratings", "TMDB", bool(settings.TMDB_API_KEY and enabled_providers.get("tmdb", True))),
+        (SyncJob.Kind.REFRESH_DISCS, "Refresh discs", "Disc API", bool(settings.DISC_API_BASE_URL and enabled_providers.get("disc", True))),
     ]
     return render(request, "sync/status.html", {
         "jobs": SyncJob.objects.order_by("-created_at")[:50],
@@ -59,17 +64,22 @@ def run_now(request):
     if kind not in allowed:
         messages.error(request, "Select a supported sync task.")
         return redirect("sync-status")
-    preferences = UserSettings.objects.filter(user=request.user).values_list("enabled_providers", flat=True).first()
-    preferences = preferences or {"tmdb": True, "omdb": True, "kinopoisk": True, "disc": True}
+    user_preferences = UserSettings.objects.filter(user=request.user).first()
+    enabled_providers = user_preferences.enabled_providers if user_preferences else {
+        "tmdb": True,
+        "omdb": True,
+        "kinopoisk": True,
+        "disc": True,
+    }
     required_provider = "disc" if kind == SyncJob.Kind.REFRESH_DISCS else "tmdb"
     configured = settings.DISC_API_BASE_URL if required_provider == "disc" else settings.TMDB_API_KEY
-    if not configured or not preferences.get(required_provider, True):
+    if not configured or not enabled_providers.get(required_provider, True):
         messages.error(request, f"{required_provider.upper()} is not configured or enabled for this account.")
         return redirect("sync-status")
     payload = {
-        "country": preferences.get("preferred_country", "uz"),
+        "country": user_preferences.preferred_country if user_preferences else "uz",
         "limit": 100,
-        "enabled_providers": preferences,
+        "enabled_providers": enabled_providers,
     }
     enqueue_job(
         kind,

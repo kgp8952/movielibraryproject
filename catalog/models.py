@@ -51,6 +51,14 @@ class Movie(models.Model):
     def __str__(self):
         return self.title_original
 
+    def get_display_title(self, language="en"):
+        localized_title = {
+            "en": self.title_en,
+            "ru": self.title_ru,
+            "uz": self.title_uz,
+        }.get(language)
+        return localized_title or self.title_en or self.title_original
+
 
 class Person(models.Model):
     tmdb_id = models.PositiveIntegerField(null=True, blank=True, unique=True)

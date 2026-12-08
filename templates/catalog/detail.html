@@ -2,7 +2,7 @@
 {% load static %}
 {% block title %}{{ movie.display_title|default:movie.title_en|default:movie.title_original }} · Kino{% endblock %}
 {% block content %}
-<p class="breadcrumbs"><a href="{% url 'movie-browse' %}">Browse</a><span>/</span>{{ movie.title_en|default:movie.title_original }}</p>
+<p class="breadcrumbs"><a href="{% url 'movie-browse' %}">Browse</a><span>/</span>{{ movie.display_title }}</p>
 <section class="movie-hero">
   {% if movie.backdrop_path %}<img class="hero-backdrop" src="{{ movie.backdrop_path }}" alt="" loading="lazy">{% endif %}
   <div class="hero-content"><div class="hero-poster">{% if movie.poster_path %}<img src="{{ movie.poster_path }}" alt="Poster for {{ movie.title_original }}">{% else %}<span>Poster unavailable</span>{% endif %}</div>

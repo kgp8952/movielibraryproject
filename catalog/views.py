@@ -240,8 +240,7 @@ def movie_detail(request, pk):
         if preferences:
             settings_country = preferences.preferred_country
             interface_language = preferences.interface_language
-    title_by_language = {"en": movie.title_en, "ru": movie.title_ru, "uz": movie.title_uz}
-    movie.display_title = title_by_language.get(interface_language) or movie.title_en or movie.title_original
+    movie.display_title = movie.get_display_title(interface_language)
     latest_ratings = {}
     for rating in movie.ratings.all():
         latest_ratings.setdefault(rating.source, rating)

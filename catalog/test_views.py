@@ -54,6 +54,27 @@ class CatalogPageTests(TestCase):
         self.assertEqual(response.context["shelves"][0][2], "ru")
         self.assertContains(response, "Showing RU dates")
 
+    def test_home_falls_back_from_uz_through_ru_to_us(self):
+        ReleaseDate.objects.create(
+            movie=self.movie,
+            country="us",
+            release_type=ReleaseDate.ReleaseType.THEATRICAL,
+            release_date=timezone.localdate(),
+        )
+
+        response = self.client.get(reverse("home"), {"country": "uz"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["shelves"][0][2], "us")
+        self.assertContains(response, "Showing US dates")
+
+    def test_home_empty_shelves_render_graceful_states(self):
+        response = self.client.get(reverse("home"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.context["shelves"]), 4)
+        self.assertContains(response, "Release dates have not reached the local catalogue yet.")
+
     def test_detail_shows_available_data_and_missing_data_fallbacks(self):
         Rating.objects.create(movie=self.movie, source=Rating.Source.IMDB, score=81, raw_score="8.1/10")
 
@@ -76,6 +97,27 @@ class CatalogPageTests(TestCase):
         self.movie.save(update_fields=["title_ru"])
         response = self.client.get(reverse("movie-detail", args=[self.movie.pk]))
         self.assertEqual(response.context["movie"].display_title, "Sample Film")
+
+        self.movie.title_en = ""
+        self.movie.save(update_fields=["title_en"])
+        response = self.client.get(reverse("movie-detail", args=[self.movie.pk]))
+        self.assertEqual(response.context["movie"].display_title, "Namuna filmi")
+
+    def test_preferred_language_is_used_across_catalog_and_library_titles(self):
+        UserSettings.objects.create(user=self.user, interface_language="ru")
+        collection = Collection.objects.create(user=self.user, name="Favorites")
+        CollectionItem.objects.create(collection=collection, movie=self.movie)
+        LibraryEntry.objects.create(user=self.user, movie=self.movie)
+        self.client.force_login(self.user)
+
+        for url in (
+            reverse("movie-browse"),
+            reverse("compare"),
+            reverse("library"),
+            reverse("collections"),
+        ):
+            with self.subTest(url=url):
+                self.assertContains(self.client.get(url), "Obrazets filma")
 
     def test_authenticated_user_can_update_watchlist_and_collection(self):
         self.client.force_login(self.user)
@@ -104,6 +146,7 @@ class CatalogPageTests(TestCase):
         self.assertIn(reverse("login"), response.url)
 
     def test_registration_and_logout(self):
+        self.assertEqual(self.client.get(reverse("login")).status_code, 200)
         response = self.client.post(reverse("register"), {
             "username": "newfan",
             "password1": "A-long-enough-test-password-42!",
@@ -133,6 +176,41 @@ class CatalogPageTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context["page_obj"].paginator.count, 1)
+
+    def test_browse_sort_options_order_matching_movies(self):
+        movies = {
+            "Sort A": Movie.objects.create(title_original="Sort A", release_year=2020, popularity=3),
+            "Sort B": Movie.objects.create(title_original="Sort B", release_year=2022, popularity=9),
+            "Sort C": Movie.objects.create(title_original="Sort C", release_year=2021, popularity=6),
+        }
+        release_dates = {"Sort A": "2020-06-01", "Sort B": "2022-06-01", "Sort C": "2021-06-01"}
+        imdb_scores = {"Sort A": 80, "Sort B": 60, "Sort C": 90}
+        kinopoisk_scores = {"Sort A": 70, "Sort B": 90, "Sort C": 50}
+        for title, movie in movies.items():
+            ReleaseDate.objects.create(
+                movie=movie,
+                country="uz",
+                release_type=ReleaseDate.ReleaseType.THEATRICAL,
+                release_date=release_dates[title],
+            )
+            Rating.objects.create(movie=movie, source=Rating.Source.IMDB, score=imdb_scores[title])
+            Rating.objects.create(movie=movie, source=Rating.Source.KINOPOISK, score=kinopoisk_scores[title])
+
+        expected_orders = {
+            "title": ["Sort A", "Sort B", "Sort C"],
+            "release_asc": ["Sort A", "Sort C", "Sort B"],
+            "release_desc": ["Sort B", "Sort C", "Sort A"],
+            "popularity": ["Sort B", "Sort C", "Sort A"],
+            "imdb": ["Sort C", "Sort A", "Sort B"],
+            "kinopoisk": ["Sort B", "Sort A", "Sort C"],
+        }
+        for sort, expected in expected_orders.items():
+            response = self.client.get(reverse("movie-browse"), {"q": "Sort", "sort": sort})
+            with self.subTest(sort=sort):
+                self.assertEqual(
+                    [movie.title_original for movie in response.context["page_obj"].object_list],
+                    expected,
+                )
 
     def test_person_compare_sync_settings_and_library_pages_render(self):
         person = Person.objects.create(name="A Film-maker", biography="A local biography.")
@@ -201,6 +279,10 @@ class CatalogPageTests(TestCase):
 
     def test_import_refresh_person_and_manual_sync_actions_enqueue_jobs(self):
         self.client.force_login(self.user)
+        preferences = UserSettings.objects.create(
+            user=self.user,
+            enabled_providers={"tmdb": True, "omdb": False, "kinopoisk": True, "disc": False},
+        )
         movie = Movie.objects.create(title_original="Queue Film", tmdb_id=9902)
         person = Person.objects.create(name="Queue Director", tmdb_id=9912)
         with self.settings(TMDB_API_KEY="tmdb-test"):
@@ -215,6 +297,14 @@ class CatalogPageTests(TestCase):
         self.assertEqual(enqueue.call_args_list[0].args[0], "import_tmdb_movie")
         self.assertEqual(enqueue.call_args_list[1].args[0], "enrich_movie")
         self.assertEqual(enqueue.call_args_list[2].args[0], "import_person_filmography")
+        self.assertEqual(
+            enqueue.call_args_list[0].kwargs["payload"]["enabled_providers"],
+            preferences.enabled_providers,
+        )
+        self.assertEqual(
+            enqueue.call_args_list[1].kwargs["payload"]["enabled_providers"],
+            preferences.enabled_providers,
+        )
 
         with self.settings(TMDB_API_KEY="tmdb-test"):
             with patch("sync.views.enqueue_job") as enqueue_sync:
@@ -222,3 +312,34 @@ class CatalogPageTests(TestCase):
         self.assertEqual(response.status_code, 302)
         enqueue_sync.assert_called_once()
         self.assertEqual(enqueue_sync.call_args.args[0], "popular")
+
+    def test_manual_sync_uses_saved_country_and_provider_preferences(self):
+        self.client.force_login(self.user)
+        preferences = UserSettings.objects.create(
+            user=self.user,
+            preferred_country="ru",
+            enabled_providers={"tmdb": True, "omdb": False, "kinopoisk": True, "disc": False},
+        )
+        with self.settings(TMDB_API_KEY="tmdb-test"):
+            with patch("sync.views.enqueue_job") as enqueue:
+                response = self.client.post(reverse("sync-run-now"), {"kind": "popular"})
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(enqueue.call_args.kwargs["payload"]["country"], "ru")
+        self.assertEqual(enqueue.call_args.kwargs["payload"]["enabled_providers"], preferences.enabled_providers)
+
+    def test_manual_disc_sync_respects_disabled_provider(self):
+        self.client.force_login(self.user)
+        UserSettings.objects.create(
+            user=self.user,
+            enabled_providers={"tmdb": True, "omdb": True, "kinopoisk": True, "disc": False},
+        )
+        with self.settings(DISC_API_BASE_URL="https://disc.example/api"):
+            status = self.client.get(reverse("sync-status"))
+            self.assertFalse(status.context["run_options"][-1][3])
+            with patch("sync.views.enqueue_job") as enqueue:
+                response = self.client.post(reverse("sync-run-now"), {"kind": "refresh_discs"}, follow=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "DISC is not configured or enabled")
+        enqueue.assert_not_called()

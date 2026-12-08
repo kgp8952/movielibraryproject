@@ -1,7 +1,8 @@
 from django.test import TestCase
+from unittest.mock import patch
 
 from catalog.models import Credit, Movie, Person, Rating, ReleaseDate, StreamingAvailability
-from catalog.services.ingest import ingest_tmdb_movie
+from catalog.services.ingest import ingest_tmdb_movie, sync_external_ratings
 
 
 class TMDBIngestionTests(TestCase):
@@ -60,3 +61,17 @@ class TMDBIngestionTests(TestCase):
         ingest_tmdb_movie(changed_payload, run_key="daily:2026-11-16:tmdb:601")
         self.assertEqual(Rating.objects.filter(movie=movie, source=Rating.Source.TMDB).count(), 2)
         self.assertEqual(list(movie.ratings.order_by("fetched_at").values_list("score", flat=True)), [78, 80])
+
+    def test_disabled_rating_providers_are_not_queried(self):
+        movie = Movie.objects.create(title_original="Provider Toggle Film", imdb_id="tt1234567")
+        with self.settings(OMDB_API_KEY="omdb-test", KINOPOISK_API_KEY="kinopoisk-test"):
+            with patch("catalog.services.ingest.OMDbAdapter") as omdb_adapter:
+                with patch("catalog.services.ingest.KinopoiskAdapter") as kinopoisk_adapter:
+                    sync_external_ratings(
+                        movie,
+                        run_key="provider-toggle-test",
+                        enabled_providers={"omdb": False, "kinopoisk": False},
+                    )
+
+        omdb_adapter.assert_not_called()
+        kinopoisk_adapter.assert_not_called()
